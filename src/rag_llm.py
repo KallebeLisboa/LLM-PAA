@@ -449,11 +449,12 @@ def _validar_citacoes(resposta: str, quantidade_fontes: int):
     return texto, invalidas
 
 
-def _numeros_nao_suportados(resposta: str, artigos: list[dict]) -> list[str]:
-    resposta_sem_pmids = re.sub(
+def _numeros_nao_suportados(resposta: str, artigos: list[dict], pergunta: str = "") -> list[str]:
+    texto_limpo = re.sub(r"\[\s*\d+\s*\]", " ", resposta or "")
+    texto_limpo = re.sub(
         r"\bPMID\s*:?\s*\d+\b",
-        "",
-        resposta or "",
+        " ",
+        texto_limpo,
         flags=re.IGNORECASE,
     )
 
@@ -463,22 +464,46 @@ def _numeros_nao_suportados(resposta: str, artigos: list[dict]) -> list[str]:
         if art.get("pmid") is not None
     }
 
+    numeros_pergunta = {
+        n.replace(",", ".").replace(" ", "").rstrip("%")
+        for n in re.findall(r"\b\d+(?:[.,]\d+)?\s*%?", pergunta or "")
+    }
+
     contexto = " ".join(
-        str(art.get("sinopse") or art.get("trecho") or "")
+        f"{art.get('titulo', '')} {art.get('sinopse') or art.get('trecho') or ''}"
         for art in artigos
     )
+    contexto_lower = contexto.lower()
     contexto_normalizado = contexto.replace(",", ".").replace(" ", "")
 
+    extenso_en = {
+        "1": ("one", "first", "single"),
+        "2": ("two", "second", "both", "type ii"),
+        "3": ("three", "third"),
+        "4": ("four", "fourth"),
+        "5": ("five", "fifth"),
+        "6": ("six", "sixth"),
+        "7": ("seven", "seventh"),
+        "8": ("eight", "eighth"),
+        "9": ("nine", "ninth"),
+        "10": ("ten", "tenth"),
+    }
+
     numeros = set(
-        re.findall(r"\b\d+(?:[.,]\d+)?\s*%?", resposta_sem_pmids)
+        re.findall(r"\b\d+(?:[.,]\d+)?\s*%?", texto_limpo)
     )
 
     nao_suportados = []
     for numero in sorted(numeros):
         forma_normalizada = numero.replace(",", ".").replace(" ", "")
+        base_num = forma_normalizada.rstrip("%")
 
-        if forma_normalizada.rstrip("%") in pmids:
+        if base_num in pmids or base_num in numeros_pergunta:
             continue
+
+        if base_num in extenso_en and "%" not in forma_normalizada:
+            if any(p in contexto_lower for p in extenso_en[base_num]):
+                continue
 
         if forma_normalizada not in contexto_normalizado:
             nao_suportados.append(numero)
@@ -563,6 +588,12 @@ def responder_pergunta_estruturado(
     )
 
     texto_bruto = resultado["resposta"]
+    texto_bruto = re.sub(
+        r"\(?\b(?:artigo|fonte|estudo|refer[êe]ncia|sinopse|doc)\s*#?\s*(\d+)\b\)?",
+        r"[\1]",
+        texto_bruto,
+        flags=re.IGNORECASE,
+    )
     for rank, art in enumerate(artigos, start=1):
         pmid = str(art.get("pmid", "")).strip()
         titulo = str(art.get("titulo") or "").strip()
@@ -614,7 +645,7 @@ def responder_pergunta_estruturado(
         "traduzida": traduzida,
         "resposta_inconclusiva": resposta_inconclusiva,
         "citacoes_invalidas": citacoes_invalidas,
-        "numeros_nao_suportados": _numeros_nao_suportados(resposta, artigos),
+        "numeros_nao_suportados": _numeros_nao_suportados(resposta, artigos, pergunta),
         "sem_citacao": sem_citacao,
         "resposta_truncada": resultado["resposta_truncada"],
         "sem_resultados": False,
