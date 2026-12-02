@@ -1,0 +1,114 @@
+{
+  "num_docs": 10000,
+  "top_k": 5,
+  "ef_principal": 64,
+  "repeticoes": 5,
+  "tabela": [
+    {
+      "modelo": "Word2Vec Average",
+      "metodo": "Cosseno Exato",
+      "complexidade": "O(N·d)",
+      "encoding": 0.04188750003777386,
+      "busca": 0.09375469999213237,
+      "sqlite": 0.11001990003478568,
+      "total": 0.2456621000646919
+    },
+    {
+      "modelo": "Word2Vec Average",
+      "metodo": "HNSW (ef=64)",
+      "complexidade": "~O(log N·d)",
+      "encoding": 0.04188750003777386,
+      "busca": 0.02565770003002399,
+      "sqlite": 0.08275559998764948,
+      "total": 0.15030080005544733
+    },
+    {
+      "modelo": "Sentence Embeddings",
+      "metodo": "Cosseno Exato",
+      "complexidade": "O(N·d)",
+      "encoding": 10.740543700035232,
+      "busca": 0.7111607000069853,
+      "sqlite": 0.12175219997061504,
+      "total": 11.573456600012832
+    },
+    {
+      "modelo": "Sentence Embeddings",
+      "metodo": "HNSW (ef=64)",
+      "complexidade": "~O(log N·d)",
+      "encoding": 10.740543700035232,
+      "busca": 0.04829880003853759,
+      "sqlite": 0.09708600000521983,
+      "total": 10.88592850007899
+    }
+  ],
+  "resumo_por_ef": {
+    "Word2Vec Average": [
+      {
+        "ef": 16,
+        "busca_ms": 0.015622399996573222,
+        "em_comum": 4.9,
+        "recall_pct": 98.00000000000001
+      },
+      {
+        "ef": 32,
+        "busca_ms": 0.017780300026970508,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      },
+      {
+        "ef": 64,
+        "busca_ms": 0.02565770003002399,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      },
+      {
+        "ef": 128,
+        "busca_ms": 0.04623140000603598,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      },
+      {
+        "ef": 256,
+        "busca_ms": 0.09260960005121888,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      }
+    ],
+    "Sentence Embeddings": [
+      {
+        "ef": 16,
+        "busca_ms": 0.0253227999792216,
+        "em_comum": 4.9,
+        "recall_pct": 98.00000000000001
+      },
+      {
+        "ef": 32,
+        "busca_ms": 0.03033670004697342,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      },
+      {
+        "ef": 64,
+        "busca_ms": 0.04829880003853759,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      },
+      {
+        "ef": 128,
+        "busca_ms": 0.1288054000269767,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      },
+      {
+        "ef": 256,
+        "busca_ms": 0.33005900002081034,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      }
+    ]
+  },
+  "recall_medio": {
+    "Word2Vec Average": 100.0,
+    "Sentence Embeddings": 100.0
+  }
+}

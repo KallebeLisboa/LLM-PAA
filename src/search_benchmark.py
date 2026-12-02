@@ -33,7 +33,10 @@ Observações:
 """
 
 import argparse
+import ctypes
+import gc
 import json
+import os
 import sqlite3
 import sys
 import textwrap
@@ -105,7 +108,25 @@ def medir(funcao, repeticoes, *args):
     return resultado, median(tempos)
 
 
-def busca_exata(consulta, vetores, k, bloco=100_000):
+def _liberar_memoria(caminho_arquivo: Path | None = None):
+    """Devolve memória liberada pelo Python/FAISS ao SO e limpa cache de página de arquivos grandes."""
+    gc.collect()
+    if caminho_arquivo is not None and hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+        try:
+            fd = os.open(str(caminho_arquivo), os.O_RDONLY)
+            try:
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
+def busca_exata(consulta, vetores, k, bloco=250_000):
     """
     Compara a consulta com todos os vetores, um bloco por vez, guardando só
     os k melhores. Custo O(N * d).
@@ -130,6 +151,39 @@ def busca_exata(consulta, vetores, k, bloco=100_000):
 
     ordem = np.argsort(melhores_scores)[::-1]
     return melhores_ids[ordem], melhores_scores[ordem]
+
+
+def busca_exata_lote(consultas: np.ndarray, vetores, k: int, bloco: int = 250_000):
+    """
+    Calcula o gabarito exato (Cosseno Exato) para várias consultas em UMA ÚNICA varredura
+    do memmap, evitando reler dezenas de vezes 9,4 GiB do SSD em bases de 10 GB.
+    """
+    n_q = consultas.shape[0]
+    total = vetores.shape[0]
+    k = min(k, total)
+    melhores_scores = np.full((n_q, k), -np.inf, dtype=np.float32)
+    melhores_ids = np.full((n_q, k), -1, dtype=np.int64)
+    consultas_t = np.ascontiguousarray(consultas.T, dtype=np.float32)
+
+    for inicio in range(0, total, bloco):
+        fim = min(inicio + bloco, total)
+        scores_bloco = np.asarray(vetores[inicio:fim], dtype=np.float32) @ consultas_t  # (B, n_q)
+        n_locais = min(k, fim - inicio)
+
+        for qi in range(n_q):
+            sc = scores_bloco[:, qi]
+            locais = np.argpartition(sc, -n_locais)[-n_locais:]
+            todos_sc = np.concatenate([melhores_scores[qi], sc[locais]])
+            todos_id = np.concatenate([melhores_ids[qi], locais.astype(np.int64) + inicio])
+            manter = np.argpartition(todos_sc, -k)[-k:]
+            melhores_scores[qi] = todos_sc[manter]
+            melhores_ids[qi] = todos_id[manter]
+
+    saida = []
+    for qi in range(n_q):
+        ordem = np.argsort(melhores_scores[qi])[::-1]
+        saida.append((melhores_ids[qi][ordem], melhores_scores[qi][ordem]))
+    return saida
 
 
 def busca_hnsw(consulta, indice, k):
@@ -209,34 +263,80 @@ def validar(conn, pasta, meta):
 
 def avaliar(nome, codificar, pasta, arquivo_vetores, arquivo_indice, dim, n_docs,
             conn, perguntas, args, efs_ordenados):
-    """Roda as perguntas com uma representação e avalia a variação de efSearch."""
+    """
+    Roda as perguntas com uma representação e avalia a variação de efSearch.
+    Executa a Fase A (Cosseno Exato) ANTES de abrir o índice HNSW e libera a RAM/cache
+    entre as etapas para evitar Swap Thrashing em máquinas de 16 GB na base de 10 GB.
+    """
     print(f"\n=== {nome} (dimensão {dim}) ===", flush=True)
     k = args.top_k
+    caminho_vetores = pasta / arquivo_vetores
+    caminho_indice = pasta / arquivo_indice
 
-    vetores = np.memmap(pasta / arquivo_vetores, dtype=np.float32, mode="r",
-                        shape=(n_docs, dim))
-    indice = faiss.read_index(str(pasta / arquivo_indice), faiss.IO_FLAG_MMAP)
+    # 1) Codifica todas as perguntas primeiro
+    consultas = []
+    tempos_encoding = []
+    codificar("diabetes treatment")  # warm-up do codificador
+    for pergunta in perguntas:
+        c, t_enc = medir(codificar, args.repeticoes, pergunta)
+        consultas.append(c)
+        tempos_encoding.append(t_enc)
+
+    # 2) Fase A: Busca por Cosseno Exato (sem o HNSW na RAM!)
+    vetores = np.memmap(caminho_vetores, dtype=np.float32, mode="r", shape=(n_docs, dim))
+    exatos_info = []
+
+    if n_docs >= 1_000_000:
+        # Em bases >= 1M (9,4 GiB), mede a latência individual real em até 3 consultas
+        # (evitando reler 51x 9,4 GiB = 480 GB do SSD) e obtém o gabarito exato das demais em 1 passada matricial.
+        n_amostras_tempo = min(3, len(perguntas))
+        print(f"  [Exato] Medindo varredura linear O(N*d) em {n_docs:,} vetores ({n_amostras_tempo} medições reais)...", flush=True)
+        tempos_amostrados = []
+        for idx_q in range(n_amostras_tempo):
+            t0 = time.perf_counter()
+            ids_ex, scores_ex = busca_exata(consultas[idx_q], vetores, k, max(args.bloco, 250_000))
+            t_ex = (time.perf_counter() - t0) * 1000.0
+            tempos_amostrados.append(t_ex)
+            artigos_ex, t_sql = medir(buscar_artigos, args.repeticoes, conn, ids_ex, scores_ex)
+            exatos_info.append((ids_ex, scores_ex, t_ex, artigos_ex, t_sql))
+            print(f"    Varredura {idx_q + 1}/{n_amostras_tempo}: {t_ex:.2f} ms", flush=True)
+
+        t_mediana_exato = median(tempos_amostrados)
+        if len(perguntas) > n_amostras_tempo:
+            restantes = np.vstack(consultas[n_amostras_tempo:])
+            lote_res = busca_exata_lote(restantes, vetores, k, max(args.bloco, 250_000))
+            for ids_ex, scores_ex in lote_res:
+                artigos_ex, t_sql = medir(buscar_artigos, args.repeticoes, conn, ids_ex, scores_ex)
+                exatos_info.append((ids_ex, scores_ex, t_mediana_exato, artigos_ex, t_sql))
+    else:
+        busca_exata(consultas[0], vetores, k, args.bloco)  # warm-up
+        for consulta in consultas:
+            (ids_ex, scores_ex), t_busca_ex = medir(
+                busca_exata, args.repeticoes, consulta, vetores, k, args.bloco)
+            artigos_ex, t_sqlite_ex = medir(
+                buscar_artigos, args.repeticoes, conn, ids_ex, scores_ex)
+            exatos_info.append((ids_ex, scores_ex, t_busca_ex, artigos_ex, t_sqlite_ex))
+
+    del vetores
+    _liberar_memoria(caminho_vetores)
+
+    # 3) Fase B: Busca HNSW (agora com toda a RAM livre!)
+    print(f"  [HNSW] Carregando índice {arquivo_indice}...", flush=True)
+    indice = faiss.read_index(str(caminho_indice), faiss.IO_FLAG_MMAP)
     if indice.ntotal != n_docs or indice.d != dim:
         raise ValueError(
             f"O índice {arquivo_indice} tem {indice.ntotal:,} vetores de dimensão "
             f"{indice.d}; o esperado era {n_docs:,} de dimensão {dim}."
         )
 
-    # a primeira leitura dos arquivos vem do disco e distorceria a medição
     indice.hnsw.efSearch = args.ef
-    consulta = codificar("diabetes treatment")
-    busca_exata(consulta, vetores, k, args.bloco)
-    busca_hnsw(consulta, indice, k)
+    busca_hnsw(consultas[0], indice, k)  # warm-up
 
     resultados = []
-    for numero, pergunta in enumerate(perguntas, start=1):
-        consulta, t_encoding = medir(codificar, args.repeticoes, pergunta)
-
-        (ids_ex, scores_ex), t_busca_ex = medir(
-            busca_exata, args.repeticoes, consulta, vetores, k, args.bloco)
-        artigos_ex, t_sqlite_ex = medir(
-            buscar_artigos, args.repeticoes, conn, ids_ex, scores_ex)
-
+    for numero, (pergunta, consulta, t_encoding, ex_item) in enumerate(
+        zip(perguntas, consultas, tempos_encoding, exatos_info), start=1
+    ):
+        ids_ex, scores_ex, t_busca_ex, artigos_ex, t_sqlite_ex = ex_item
         ids_ex_set = ids_validos(ids_ex)
         por_ef = {}
         ids_hn_principal = scores_hn_principal = None
@@ -271,10 +371,11 @@ def avaliar(nome, codificar, pasta, arquivo_vetores, arquivo_indice, dim, n_docs
                      "ids": ids_validos(ids_hn_principal), "artigos": artigos_hn},
         })
         print(f"  Pergunta {numero}/{len(perguntas)}: exato {t_busca_ex:.2f} ms | "
-              f"HNSW (ef={args.ef}) {t_busca_hn_principal:.2f} ms | "
+              f"HNSW (ef={args.ef}) {t_busca_hn_principal:.3f} ms | "
               f"artigos em comum {em_comum}/{k}", flush=True)
 
-    del indice, vetores
+    del indice
+    _liberar_memoria(caminho_indice)
     return resultados
 
 
@@ -772,10 +873,13 @@ def main():
     resultados = avaliar(W2V, codificar_w2v, pasta, "w2v_vectors.mmap", "hnsw_w2v.index",
                          dim_w2v, n_docs, conn, perguntas, args, efs_ordenados)
     del w2v
+    _liberar_memoria()
 
     # Depois o SBERT.
     nome_modelo = meta.get("sbert_model", "sentence-transformers/all-MiniLM-L6-v2")
-    if not Path(nome_modelo).exists() and "all-MiniLM-L6-v2" in nome_modelo:
+    if Path("models/all-MiniLM-L6-v2").is_dir():
+        nome_modelo = "models/all-MiniLM-L6-v2"
+    elif not Path(nome_modelo).exists() and "all-MiniLM-L6-v2" in nome_modelo:
         nome_modelo = "sentence-transformers/all-MiniLM-L6-v2"
     print(f"\nCarregando SBERT ({nome_modelo}) em {args.dispositivo}...", flush=True)
     sbert = SentenceTransformer(nome_modelo, device=args.dispositivo)
