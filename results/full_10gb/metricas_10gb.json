@@ -1,0 +1,90 @@
+{
+  "num_docs": 6530506,
+  "top_k": 5,
+  "ef_principal": 64,
+  "repeticoes": 5,
+  "tabela": [
+    {
+      "modelo": "Word2Vec Average",
+      "metodo": "Cosseno Exato",
+      "complexidade": "O(N·d)",
+      "encoding": 0.041126899964183394,
+      "busca": 1379.7472669999934,
+      "sqlite": 0.19319479999921896,
+      "total": 1379.9815886999568
+    },
+    {
+      "modelo": "Word2Vec Average",
+      "metodo": "HNSW (ef=64)",
+      "complexidade": "~O(log N·d)",
+      "encoding": 0.041126899964183394,
+      "busca": 0.2537441999720613,
+      "sqlite": 0.3010579000147118,
+      "total": 0.5959289999509565
+    },
+    {
+      "modelo": "Sentence Embeddings",
+      "metodo": "Cosseno Exato",
+      "complexidade": "O(N·d)",
+      "encoding": 10.571753700014597,
+      "busca": 6145.707281300042,
+      "sqlite": 0.17270089999783522,
+      "total": 6156.451735900055
+    },
+    {
+      "modelo": "Sentence Embeddings",
+      "metodo": "HNSW (ef=64)",
+      "complexidade": "~O(log N·d)",
+      "encoding": 10.571753700014597,
+      "busca": 0.3182981000009022,
+      "sqlite": 0.2505590000282609,
+      "total": 11.14061080004376
+    }
+  ],
+  "resumo_por_ef": {
+    "Word2Vec Average": [
+      {
+        "ef": 16,
+        "busca_ms": 0.1232605000723197,
+        "em_comum": 4.1,
+        "recall_pct": 82.0
+      },
+      {
+        "ef": 64,
+        "busca_ms": 0.2537441999720613,
+        "em_comum": 4.7,
+        "recall_pct": 94.0
+      },
+      {
+        "ef": 128,
+        "busca_ms": 0.4174784999577241,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      }
+    ],
+    "Sentence Embeddings": [
+      {
+        "ef": 16,
+        "busca_ms": 0.1498890999755531,
+        "em_comum": 4.5,
+        "recall_pct": 90.0
+      },
+      {
+        "ef": 64,
+        "busca_ms": 0.3182981000009022,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      },
+      {
+        "ef": 128,
+        "busca_ms": 0.5222522999474677,
+        "em_comum": 5,
+        "recall_pct": 100.0
+      }
+    ]
+  },
+  "recall_medio": {
+    "Word2Vec Average": 94.0,
+    "Sentence Embeddings": 100.0
+  }
+}
